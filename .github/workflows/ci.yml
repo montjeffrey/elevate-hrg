@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Only the newest commit on a ref is worth verifying.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    # Everything runs inside Playwright's own image, pinned to the exact version
+    # in package.json, so browsers, system libraries and the Playwright version
+    # stay locked together. Bump this tag and the package.json pin as one change.
+    container:
+      image: mcr.microsoft.com/playwright:v1.59.1-noble
+      # Firefox refuses to start when $HOME is not owned by the user running it,
+      # and GitHub mounts /github/home owned by the runner's uid. Run as root and
+      # point HOME at a container-owned path (set at the job level below, because
+      # a container-scoped value is overridden before Playwright sees it).
+      options: --user root
+    env:
+      HOME: /root
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      # The gate: the same entry point as .husky/pre-push, so a local pass
+      # predicts a CI pass. Stages: typecheck, lint, production build, then
+      # Playwright against that same build. No GA4 id here on purpose: the
+      # consent tests assert against window.dataLayer and need no third-party
+      # network.
+      - name: verify (typecheck, lint, build, e2e + responsiveness)
+        run: npm run verify
+        env:
+          PW_WORKERS: 2
+          VERIFY_LEVEL: full
+
+  # Lighthouse runs as its own job on the runner host, not in the Playwright
+  # container: the budgets in lighthouserc.cjs were calibrated with the
+  # runner's preinstalled Google Chrome. It builds with the real GA4 id so the
+  # audited page carries gtag.js like production, and tags every hit as
+  # internal traffic (see .env.example).
+  lighthouse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Lighthouse (fresh build with the real measurement id)
+        run: npm run lhci
+        env:
+          NEXT_PUBLIC_GA4_ID: G-PTJ4Z4E9KJ
+          NEXT_PUBLIC_ANALYTICS_TRAFFIC_TYPE: internal
